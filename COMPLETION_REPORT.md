@@ -1,6 +1,6 @@
 # CSC336 Task 1 + Task 2 Completion Report
 
-**Status:** Implementation advanced; complete acceptance is **PARTIAL**. Source changes are uncommitted.
+**Status:** Implementation advanced; complete acceptance is **PARTIAL**. Source changes are committed and pushed for review.
 
 The checklist uses the requested meanings: **YES** = fully implemented and tested, **NO** = not implemented, **PARTIAL** = implemented but not fully tested or still awaiting configuration. Backend/database workflows could not be integration-tested against MongoDB in this run.
 
@@ -30,7 +30,7 @@ The checklist uses the requested meanings: **YES** = fully implemented and teste
 | V. Testing | PARTIAL | 13 backend unit tests, backend JavaScript syntax checks, frontend production build and diff checks pass; API/database acceptance tests remain. |
 | W. Mobile Responsiveness | PARTIAL | Responsive navigation/styles are present; mobile rendering was not visually verified. |
 | X. Deployment | NO | No HTTPS frontend/backend deployment or production database/API verification was completed. |
-| Y. GitHub Main Branch | NO | No changes were committed or pushed. The configured repository is public, not the required private repository. |
+| Y. GitHub Main Branch | NO | The feature branch is pushed and PR #1 is open, but the changes are not merged to `main`. The configured repository is public, not the required private repository. |
 
 ## Seed-state decision and remaining conflict
 
@@ -115,4 +115,6 @@ The Task 2 migration must be run before using existing registration data with th
 - MongoDB migration and transaction behavior need verification on a replica-set database.
 - No live application URL is available.
 - Configured repository: `https://github.com/merubfatimamano-spec/web-project` (**public**, not private).
-- No commit was created. Current branch: `fix/backend-port-5001`; current HEAD: `274fc9a` (base revision, not this implementation).
+- Pull request: `https://github.com/merubfatimamano-spec/web-project/pull/1` (**open**, targeting `main`).
+- Current branch: `fix/backend-port-5001`; implementation commit: `1155cc4`.
+- The PR has no reported CI checks yet; it has not been merged or deployed.
