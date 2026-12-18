@@ -1,6 +1,6 @@
 # CSC336 Task 1 + Task 2 Completion Report
 
-**Status:** Implementation advanced; complete acceptance is **PARTIAL**. Source changes are committed and pushed for review.
+**Status:** Core implementation is merged; complete acceptance remains **PARTIAL**. A follow-up update aligns the sign-in experience with the supplied reference and is pending review/deployment.
 
 The checklist uses the requested meanings: **YES** = fully implemented and tested, **NO** = not implemented, **PARTIAL** = implemented but not fully tested or still awaiting configuration. Backend/database workflows could not be integration-tested against MongoDB in this run.
 
@@ -15,7 +15,7 @@ The checklist uses the requested meanings: **YES** = fully implemented and teste
 | G. Event Creation and Editing | PARTIAL | Draft, validation, ownership and post-opening edit restrictions are implemented; API/database behavior was not tested. |
 | H. Publication Constraints | PARTIAL | Workshop overlap validation and boundary behavior have unit tests; concurrent MongoDB publication was not tested. |
 | I. Search and Catalog | PARTIAL | Combined filters, sorting, pagination, literal search and deadline ordering are implemented; API behavior was not tested. |
-| J. Navigation and Access | PARTIAL | Protected routes and sign-out exist. A Vercel SPA fallback was added for deep links; deployment verification is pending. |
+| J. Navigation and Access | PARTIAL | Protected routes and sign-out exist, with role-based post-login routing. The Vercel SPA fallback is in the merged source, but live deep links still return 404. |
 | K. Task 2 Registration | PARTIAL | Individual workshop and team-entry service logic, capacity and allowance checks are implemented; database transactions were not tested. |
 | L. Team Management | PARTIAL | Team creation, roster lock, membership, captain transfer and withdrawal unlock logic are implemented; not integration-tested. |
 | M. Invitations | PARTIAL | Invitation issue, response, revocation, expiry and history are implemented; not integration-tested. |
@@ -27,10 +27,10 @@ The checklist uses the requested meanings: **YES** = fully implemented and teste
 | S. Festival Clock and Expiry | PARTIAL | Server-side boundary processing is transactional in code; no transaction-capable MongoDB was exercised. |
 | T. Database | PARTIAL | Models, seed script and legacy-index migration exist; neither script was executed against a database. |
 | U. Security | PARTIAL | Backend role guards, normalized unique emails, input validation, password hashing and production CORS checks exist; no security review or live authorization test was run. |
-| V. Testing | PARTIAL | 13 backend unit tests, backend JavaScript syntax checks, frontend production build and diff checks pass; API/database acceptance tests remain. |
-| W. Mobile Responsiveness | PARTIAL | Responsive navigation/styles are present; mobile rendering was not visually verified. |
-| X. Deployment | PARTIAL | HTTPS Vercel frontend and Render backend are live and reachable, but production home data is unconfigured and the new route fallback has not been deployed/verified. |
-| Y. GitHub Main Branch | NO | The feature branch is pushed and PR #1 is open, but the changes are not merged to `main`. The configured repository is public, not the required private repository. |
+| V. Testing | PARTIAL | 13 backend unit tests, backend JavaScript syntax checks, frontend production build and diff checks pass; API/database acceptance tests remain. The reference-style sign-in route renders locally. |
+| W. Mobile Responsiveness | PARTIAL | Responsive navigation/styles are present; full mobile acceptance remains outstanding. |
+| X. Deployment | PARTIAL | Vercel and Render are reachable. The live homepage responds, but `/login` and `/admin/dashboard` return 404; Render `/api/home` reports that no festival is configured. |
+| Y. GitHub Main Branch | PARTIAL | Core feature PR #1 has merged to `main`. The configured repository is public, not the required private repository; the reference-style UI follow-up is pending. |
 
 ## Seed-state decision and remaining conflict
 
@@ -77,6 +77,8 @@ Following the requested choices, the seed uses a clock exactly seven days before
 - `backend/server.js`
 - `frontend/src/App.jsx`
 - `frontend/src/api.js`
+- `frontend/src/styles.css`
+- `frontend/index.html`
 
 ## Database collections
 
@@ -108,7 +110,7 @@ The Task 2 migration must be run before using existing registration data with th
 - Backend JavaScript `node --check`: **passed**
 - `cd frontend && npm run build`: **passed** (React Router emitted two `use client` bundling warnings)
 - `git diff --check`: **passed**
-- Live checks: Vercel root **200**, Render API root **200**, CORS preflight **204**; Render `/api/home` returns **404** because no festival is configured. Direct dashboard URL returned Vercel **404** before adding the SPA rewrite.
+- Live checks: Vercel root **200**, `/login` **404**, `/admin/dashboard` **404**; Render API root **200**, CORS preflight **204**, and `/api/home` **404** because no festival is configured. The reference-style login page renders locally.
 - MongoDB-backed tests, seed execution, full browser/mobile acceptance, and deployed workflow tests: **not run**
 
 ## Remaining problems and delivery metadata
@@ -117,7 +119,7 @@ The Task 2 migration must be run before using existing registration data with th
 - MongoDB migration and transaction behavior need verification on a replica-set database.
 - Live frontend: `https://web-project-coq3.vercel.app/`
 - Live backend: `https://web-project-1-3glz.onrender.com/`
-- The live database has no configured festival; the Vercel deep-link rewrite is pushed but still needs a deployment before direct dashboard URLs can work.
+- The live database has no configured festival; configure it on the backend before festival data can appear. The Vercel deep-link rewrite is merged, but production still returns 404, so verify the Vercel project Root Directory is `frontend` and redeploy from `main`.
 - Configured repository: `https://github.com/merubfatimamano-spec/web-project` (**public**, not private).
 - Pull request: `https://github.com/merubfatimamano-spec/web-project/pull/1` (**open**, targeting `main`).
 - Current branch: `fix/backend-port-5001`; latest implementation commit: `3c673fb`.

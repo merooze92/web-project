@@ -59,12 +59,40 @@ function Loading() {
   return <div className="loading" role="status">Loading...</div>;
 }
 
+function FestivalClock() {
+  const [clock, setClock] = useState(null);
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    api("/api/home")
+      .then((data) => active && setClock(data.festival.festivalClock))
+      .catch(() => active && setUnavailable(true));
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const clockText = clock
+    ? `${new Intl.DateTimeFormat("sv-SE", {
+        dateStyle: "short",
+        timeStyle: "short",
+        timeZone: "Asia/Karachi"
+      }).format(new Date(clock))} PKT`
+    : unavailable
+      ? "Unavailable"
+      : "Loading...";
+
+  return <span className="festival-clock">Festival Clock · {clockText}</span>;
+}
+
 function EmptyState({ text }) {
   return <div className="empty-state">{text}</div>;
 }
 
 function Protected({ roles, user, children }) {
-  if (!user) return <Navigate to="/signin" replace />;
+  if (!user) return <Navigate to="/login" replace />;
   if (roles && !roles.includes(user.role)) return <Navigate to="/" replace />;
   return children;
 }
@@ -77,7 +105,7 @@ export default function App() {
   useEffect(() => {
     function expireSession() {
       setUser(null);
-      navigate("/signin");
+      navigate("/login");
     }
 
     window.addEventListener("auth:expired", expireSession);
@@ -89,7 +117,7 @@ export default function App() {
     localStorage.removeItem("user");
     setUser(null);
     setMenuOpen(false);
-    navigate("/signin");
+    navigate("/login");
   }
 
   function closeMenu() {
@@ -100,8 +128,8 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <Link className="brand" to="/" onClick={closeMenu}>
-          <span className="brand-mark">UT</span>
-          <span>University Technology Festival</span>
+          <span className="brand-mark" aria-hidden="true">◈</span>
+          <span>UTF / P04</span>
         </Link>
         <button
           className="menu-button"
@@ -118,7 +146,7 @@ export default function App() {
           {!user && (
             <>
               <Link to="/register" onClick={closeMenu}>Register</Link>
-              <Link className="nav-primary" to="/signin" onClick={closeMenu}>Sign In</Link>
+              <Link className="nav-primary" to="/login" onClick={closeMenu}>Sign In</Link>
             </>
           )}
           {user?.role === "participant" && (
@@ -151,6 +179,7 @@ export default function App() {
           <Route path="/" element={<Home user={user} />} />
           <Route path="/events" element={<Events />} />
           <Route path="/events/:code" element={<EventDetails user={user} />} />
+          <Route path="/login" element={<SignIn setUser={setUser} />} />
           <Route path="/signin" element={<SignIn setUser={setUser} />} />
           <Route path="/register" element={<Register setUser={setUser} />} />
           <Route
@@ -276,7 +305,7 @@ function Home({ user }) {
           {!user && (
             <div className="home-actions">
               <Link className="button" to="/register">Register</Link>
-              <Link className="button secondary-button" to="/signin">Sign In</Link>
+              <Link className="button secondary-button" to="/login">Sign In</Link>
             </div>
           )}
         </>
@@ -671,10 +700,14 @@ function SignIn({ setUser }) {
   }
 
   return (
-    <section className="auth-layout">
-      <div className="auth-card">
-        <span className="eyebrow">Account access</span>
-        <h1>Sign In</h1>
+    <section className="auth-page">
+      <div className="auth-page-heading">
+        <h2>Sign In</h2>
+        <FestivalClock />
+      </div>
+      <Link className="back-button" to="/">← Back</Link>
+      <h1 className="auth-page-title">Sign In</h1>
+      <div className="auth-card reference-auth-card">
         <Alert error={error} />
         <form onSubmit={submit}>
           <label>
@@ -759,7 +792,7 @@ function Register({ setUser }) {
             {submitting ? "Registering..." : "Register"}
           </button>
         </form>
-        <p className="auth-link">Already registered? <Link to="/signin">Sign In</Link></p>
+        <p className="auth-link">Already registered? <Link to="/login">Sign In</Link></p>
       </div>
     </section>
   );
