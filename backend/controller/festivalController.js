@@ -1,52 +1,37 @@
 
+import mongoose from "mongoose";
 import Festival from "../models/festival.js";
 import Event from "../models/event.js";
-
-const PAKISTAN_OFFSET = 5 * 60 * 60 * 1000;
-const DAY = 24 * 60 * 60 * 1000;
-
-// Convert a date into Pakistan calendar date
-const getPakistanDate = (date) => {
-  return new Date(date.getTime() + PAKISTAN_OFFSET)
-    .toISOString()
-    .slice(0, 10);
-};
-
-// Check minute precision
-const hasMinutePrecision = (date) => {
-  return (
-    date.getSeconds() === 0 &&
-    date.getMilliseconds() === 0
-  );
-};
-
-// Get festival end date
-const getFestivalEnd = (firstDate) => {
-  return new Date(firstDate.getTime() + 3 * DAY);
-};
+import {
+  getEventWindowEnd,
+  getFestivalEnd,
+  getFestivalStart,
+  getPakistanDate,
+  hasMinutePrecision
+} from "../utils/festivalRules.js";
+import {
+  inTransaction,
+  processClockAdvance,
+  RegistrationError
+} from "../services/registrationService.js";
 
 // Validate festival calendar
 const validateFestivalCalendar = async (
   firstDate,
-  festivalClock
+  festivalClock,
+  session = null
 ) => {
-  const firstDay = getPakistanDate(firstDate);
-
-  const firstDayStart = new Date(
-    `${firstDay}T00:00:00+05:00`
-  );
-
+  const firstDayStart = getFestivalStart(firstDate);
   const festivalEnd = getFestivalEnd(firstDayStart);
-
-  if (festivalClock < firstDayStart) {
-    return "Festival clock cannot be before the first festival day.";
-  }
+  const eventWindowEnd = getEventWindowEnd(firstDayStart);
 
   if (festivalClock >= festivalEnd) {
     return "Festival clock must remain within the three festival days.";
   }
 
-  const events = await Event.find();
+  const eventQuery = Event.find();
+  if (session) eventQuery.session(session);
+  const events = await eventQuery;
 
   for (const event of events) {
     const opening = new Date(event.openingTime);
@@ -54,10 +39,10 @@ const validateFestivalCalendar = async (
 
     if (
       opening < firstDayStart ||
-      closing >= festivalEnd ||
+      closing >= eventWindowEnd ||
       closing <= opening
     ) {
-      return "Festival dates cannot be changed because an event falls outside the three festival days.";
+      return "Festival dates cannot be changed because an event falls outside the first festival day.";
     }
   }
 
@@ -90,7 +75,7 @@ export const configureFestival = async (req, res) => {
   try {
     const { title, firstDate, festivalClock } = req.body;
 
-    if (!title?.trim() || !firstDate || !festivalClock) {
+    if (typeof title !== "string" || !title.trim() || !firstDate || !festivalClock) {
       return res.status(400).json({
         message: "Title, first date and festival clock are required."
       });
@@ -117,55 +102,51 @@ export const configureFestival = async (req, res) => {
       });
     }
 
-    const festival = await Festival.findOne();
-
-    if (festival?.datesLocked) {
-      const existingDate = getPakistanDate(festival.firstDate);
-      const requestedDate = getPakistanDate(parsedFirstDate);
-
-      if (existingDate !== requestedDate) {
-        return res.status(400).json({
-          message: "Festival dates are locked after the first event publication."
-        });
+    const updatedFestival = await inTransaction(async (session) => {
+      const festival = await Festival.findOne().session(session);
+      if (festival?.datesLocked) {
+        const existingDate = getPakistanDate(festival.firstDate);
+        const requestedDate = getPakistanDate(parsedFirstDate);
+        if (existingDate !== requestedDate) {
+          throw new RegistrationError(
+            400,
+            "Festival dates are locked after the first event publication."
+          );
+        }
       }
-    }
 
-    if (festival && parsedClock < festival.festivalClock) {
-      return res.status(400).json({
-        message: "Festival clock cannot move backwards."
-      });
-    }
+      if (festival && parsedClock < festival.festivalClock) {
+        throw new RegistrationError(400, "Festival clock cannot move backwards.");
+      }
+      if (festival && parsedClock > festival.festivalClock) {
+        throw new RegistrationError(
+          400,
+          "Use Advance Clock to move festival time forward."
+        );
+      }
 
-    const validationError = await validateFestivalCalendar(
-      parsedFirstDate,
-      parsedClock
-    );
+      const validationError = await validateFestivalCalendar(
+        parsedFirstDate,
+        parsedClock,
+        session
+      );
+      if (validationError) throw new RegistrationError(400, validationError);
 
-    if (validationError) {
-      return res.status(400).json({
-        message: validationError
-      });
-    }
-
-    const updatedFestival = festival
-      ? await Festival.findByIdAndUpdate(
-          festival._id,
-          {
-            title: title.trim(),
-            firstDate: parsedFirstDate,
-            festivalClock: parsedClock,
-            isConfigured: true,
-            configuredBy: req.user._id
-          },
-          { new: true, runValidators: true }
-        )
-      : await Festival.create({
-          title: title.trim(),
-          firstDate: parsedFirstDate,
-          festivalClock: parsedClock,
-          isConfigured: true,
-          configuredBy: req.user._id
-        });
+      const update = {
+        title: title.trim(),
+        firstDate: parsedFirstDate,
+        festivalClock: parsedClock,
+        isConfigured: true,
+        configuredBy: req.user._id
+      };
+      if (festival) {
+        festival.set(update);
+        await festival.save({ session });
+        return festival;
+      }
+      const [createdFestival] = await Festival.create([update], { session });
+      return createdFestival;
+    });
 
     res.status(200).json({
       message: "Festival configured successfully.",
@@ -173,9 +154,8 @@ export const configureFestival = async (req, res) => {
     });
 
   } catch (error) {
-    res.status(500).json({
-      message: "Failed to configure festival.",
-      error: error.message
+    res.status(error.status || 500).json({
+      message: error.message || "Failed to configure festival."
     });
   }
 };
@@ -205,44 +185,52 @@ export const advanceClock = async (req, res) => {
       });
     }
 
-    const festival = await Festival.findOne();
+    const session = await mongoose.startSession();
+    let updatedClock;
 
-    if (!festival || !festival.isConfigured) {
-      return res.status(400).json({
-        message: "Configure the festival before advancing its clock."
+    try {
+      await session.withTransaction(async () => {
+        const festival = await Festival.findOne().session(session);
+
+        if (!festival || !festival.isConfigured) {
+          throw new RegistrationError(
+            400,
+            "Configure the festival before advancing its clock."
+          );
+        }
+
+        if (parsedTime <= festival.festivalClock) {
+          throw new RegistrationError(
+            400,
+            "New festival time must be later than the current time."
+          );
+        }
+
+        const festivalEnd = getFestivalEnd(getFestivalStart(festival.firstDate));
+        if (parsedTime >= festivalEnd) {
+          throw new RegistrationError(
+            400,
+            "Festival clock cannot go beyond the three festival days."
+          );
+        }
+
+        await processClockAdvance(festival.festivalClock, parsedTime, session);
+        festival.festivalClock = parsedTime;
+        await festival.save({ session });
+        updatedClock = festival.festivalClock;
       });
+    } finally {
+      await session.endSession();
     }
-
-    if (parsedTime <= festival.festivalClock) {
-      return res.status(400).json({
-        message: "New festival time must be later than the current time."
-      });
-    }
-
-    const festivalEnd = getFestivalEnd(
-      new Date(
-        `${getPakistanDate(festival.firstDate)}T00:00:00+05:00`
-      )
-    );
-
-    if (parsedTime >= festivalEnd) {
-      return res.status(400).json({
-        message: "Festival clock cannot go beyond the three festival days."
-      });
-    }
-
-    festival.festivalClock = parsedTime;
-    await festival.save();
 
     res.status(200).json({
       message: "Festival clock advanced successfully.",
-      festivalClock: festival.festivalClock
+      festivalClock: updatedClock
     });
 
   } catch (error) {
-    res.status(500).json({
-      message: "Failed to advance festival clock.",
-      error: error.message
+    res.status(error.status || 500).json({
+      message: error.message || "Failed to advance festival clock."
     });
   }
 };

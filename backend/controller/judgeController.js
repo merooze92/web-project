@@ -7,6 +7,7 @@ export const getJudgeIdentity = async (req, res) => {
         id: req.user._id,
         name: req.user.name,
         email: req.user.email,
+        university: req.user.university,
         role: req.user.role
       }
     });

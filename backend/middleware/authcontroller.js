@@ -1,6 +1,7 @@
 
 import User from "../models/users.js";
 import jwt from "jsonwebtoken";
+import { isValidEmail } from "../utils/validation.js";
 
 const generateToken = (user) => {
   return jwt.sign(
@@ -18,9 +19,18 @@ export const register = async (req, res) => {
   try {
     const { name, email, password, university, academicDivision } = req.body;
 
-    if (!name?.trim() || !email?.trim() || !password || !university?.trim() || !academicDivision) {
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      !isValidEmail(email) ||
+      typeof password !== "string" ||
+      password.length < 6 ||
+      typeof university !== "string" ||
+      !university.trim() ||
+      !academicDivision
+    ) {
       return res.status(400).json({
-        message: "All fields are required."
+        message: "Provide a valid name, email, password (at least 6 characters), university and academic division."
       });
     }
 
@@ -85,9 +95,9 @@ export const login = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    if (!email?.trim() || !password) {
+    if (!isValidEmail(email) || typeof password !== "string" || !password) {
       return res.status(400).json({
-        message: "Email and password are required."
+        message: "A valid email and password are required."
       });
     }
 

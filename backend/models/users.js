@@ -44,6 +44,18 @@ const userSchema = new mongoose.Schema(
       required: function () {
         return this.role === "participant";
       }
+    },
+
+    registrationRevision: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
+
+    publicationRevision: {
+      type: Number,
+      default: 0,
+      min: 0
     }
   },
   { timestamps: true }

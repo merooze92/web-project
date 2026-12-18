@@ -16,8 +16,25 @@ import homeRoutes from "./routes/homeRoutes.js";
 dotenv.config();
 
 const app = express();
+const allowedOrigins = (process.env.CORS_ORIGIN || "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
-app.use(cors());
+app.use(cors({
+  origin(origin, callback) {
+    if (
+      !origin ||
+      (process.env.NODE_ENV !== "production" && allowedOrigins.length === 0) ||
+      allowedOrigins.includes(origin)
+    ) {
+      callback(null, true);
+      return;
+    }
+
+    callback(new Error("Origin is not allowed by CORS."));
+  }
+}));
 app.use(express.json());
 
 // API Routes
@@ -40,8 +57,19 @@ const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
   try {
+    if (
+      process.env.NODE_ENV === "production" &&
+      allowedOrigins.length === 0
+    ) {
+      throw new Error("CORS_ORIGIN must be configured in production.");
+    }
+
     if (!process.env.MONGO_URI) {
       throw new Error("MONGO_URI is not configured.");
+    }
+
+    if (!process.env.JWT_SECRET) {
+      throw new Error("JWT_SECRET is not configured.");
     }
 
     await connectDB();
