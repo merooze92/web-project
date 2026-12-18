@@ -2,6 +2,12 @@
 
 The seed and migration commands read only process environment variables; they do not load `.env`.
 
+## Admin and organizer accounts
+
+When the backend starts, `server.js` loads `backend/.env` locally and checks `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ORGANIZER_EMAIL`, and `ORGANIZER_PASSWORD`. It creates a missing account in MongoDB and leaves an existing account unchanged. The User model hashes passwords before saving. If an existing account's stored password differs from the configured password, startup logs a warning rather than changing the password.
+
+For a deployed backend, configure the same variables in the backend host's private environment settings; local `.env` files are not deployed. Never commit real values or put them in the frontend.
+
 ## Seed data
 
 Run this only against an isolated development or grading database. The script upserts five accounts and seven published events, then configures the clock exactly seven days before the first festival day. This honors the chosen pre-festival seed state; no event is open at that clock time.

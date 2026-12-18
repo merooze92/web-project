@@ -1,8 +1,11 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import mongoose from "mongoose";
 
 import connectDB from "./config/db.js";
+import User from "./models/users.js";
+import { isValidEmail } from "./utils/validation.js";
 
 import authRoutes from "./routes/authroutes.js";
 import userRoutes from "./routes/userRoutes.js";
@@ -55,6 +58,88 @@ app.get("/", (req, res) => {
 // Start Server
 const PORT = process.env.PORT || 5000;
 
+const getBootstrapAccounts = () => {
+  const accounts = [
+    {
+      name: "Festival Administrator",
+      email: process.env.ADMIN_EMAIL?.trim().toLowerCase(),
+      password: process.env.ADMIN_PASSWORD,
+      role: "admin"
+    },
+    {
+      name: "Festival Organizer",
+      email: process.env.ORGANIZER_EMAIL?.trim().toLowerCase(),
+      password: process.env.ORGANIZER_PASSWORD,
+      role: "organizer"
+    }
+  ];
+
+  for (const account of accounts) {
+    if (
+      !isValidEmail(account.email) ||
+      typeof account.password !== "string" ||
+      account.password.length < 6
+    ) {
+      throw new Error(`A valid email and password are required for the ${account.role} account.`);
+    }
+  }
+
+  if (accounts[0].email === accounts[1].email) {
+    throw new Error("Admin and organizer accounts must use different email addresses.");
+  }
+
+  return accounts;
+};
+
+const ensureBootstrapAccounts = async () => {
+  for (const account of getBootstrapAccounts()) {
+    let user = await User.findOne({ email: account.email });
+
+    if (user) {
+      if (user.role !== account.role) {
+        throw new Error(`Configured ${account.role} email is already assigned to another role.`);
+      }
+
+      if (!(await user.comparePassword(account.password))) {
+        console.warn(
+          `Existing ${account.role} account was not changed; its stored password differs from the configured environment.`
+        );
+      } else {
+        console.log(`Existing ${account.role} account verified; leaving it unchanged.`);
+      }
+      continue;
+    }
+
+    try {
+      await User.create({
+        name: account.name,
+        email: account.email,
+        password: account.password,
+        role: account.role
+      });
+      console.log(`Created ${account.role} account in MongoDB.`);
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+
+      user = await User.findOne({ email: account.email });
+      if (!user || user.role !== account.role) {
+        throw new Error(`Unable to safely create the ${account.role} account.`);
+      }
+      if (!(await user.comparePassword(account.password))) {
+        console.warn(
+          `Existing ${account.role} account was not changed; its stored password differs from the configured environment.`
+        );
+      }
+    }
+  }
+};
+
+const listen = (port) => new Promise((resolve, reject) => {
+  const server = app.listen(port);
+  server.once("listening", () => resolve(server));
+  server.once("error", reject);
+});
+
 const startServer = async () => {
   try {
     if (
@@ -73,12 +158,16 @@ const startServer = async () => {
     }
 
     await connectDB();
-
-    app.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
-    });
+    await ensureBootstrapAccounts();
+    await listen(PORT);
+    console.log(`Server running on port ${PORT}`);
   } catch (error) {
-    console.log("Server failed to start:", error.message);
+    const message = error.code === "EADDRINUSE"
+      ? `Port ${PORT} is already in use.`
+      : error.message;
+    console.error("Server failed to start:", message);
+    await mongoose.disconnect();
+    process.exitCode = 1;
   }
 };
 
