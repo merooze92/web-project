@@ -72,6 +72,12 @@ const eventSchema = new mongoose.Schema(
     isPublished: {
       type: Boolean,
       default: false
+    },
+
+    queueRevision: {
+      type: Number,
+      default: 0,
+      min: 0
     }
   },
   { timestamps: true }

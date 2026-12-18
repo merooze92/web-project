@@ -45,21 +45,21 @@ router.get(
 router.put(
   "/:id",
   authMiddleware,
-  roleMiddleware("organizer"),
+  roleMiddleware("organizer", "admin"),
   updateEvent
 );
 
 router.put(
   "/:id/publish",
   authMiddleware,
-  roleMiddleware("organizer"),
+  roleMiddleware("organizer", "admin"),
   publishEvent
 );
 
 router.put(
   "/:id/unpublish",
   authMiddleware,
-  roleMiddleware("organizer"),
+  roleMiddleware("organizer", "admin"),
   unpublishEvent
 );
 

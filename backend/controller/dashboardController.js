@@ -99,9 +99,7 @@ export const getAdminDashboard = async (req, res) => {
 
     const users = await User.find().select("-password");
 
-    const events = await Event.find({
-      isPublished: true
-    });
+    const events = await Event.find();
 
     const userCounts = {
       participants: 0,
@@ -119,23 +117,31 @@ export const getAdminDashboard = async (req, res) => {
     });
 
     const eventCounts = {
-      total: events.length,
+      published: 0,
+      drafts: 0,
       upcoming: 0,
       open: 0,
       closed: 0
     };
 
-    if (festival?.isConfigured) {
-      events.forEach((event) => {
-        if (festival.festivalClock < event.openingTime) {
-          eventCounts.upcoming++;
-        } else if (festival.festivalClock < event.closingTime) {
-          eventCounts.open++;
-        } else {
-          eventCounts.closed++;
-        }
-      });
-    }
+    events.forEach((event) => {
+      if (!event.isPublished) {
+        eventCounts.drafts++;
+        return;
+      }
+
+      eventCounts.published++;
+
+      if (!festival?.isConfigured) return;
+
+      if (festival.festivalClock < event.openingTime) {
+        eventCounts.upcoming++;
+      } else if (festival.festivalClock < event.closingTime) {
+        eventCounts.open++;
+      } else {
+        eventCounts.closed++;
+      }
+    });
 
     res.status(200).json({
       festival,

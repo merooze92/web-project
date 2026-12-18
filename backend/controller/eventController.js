@@ -1,56 +1,46 @@
 
 import Event from "../models/event.js";
 import Festival from "../models/festival.js";
+import Registration from "../models/Registration.js";
+import User from "../models/users.js";
+import { inTransaction } from "../services/registrationService.js";
+import {
+  getEventState,
+  hasMinutePrecision,
+  validateEventDates
+} from "../utils/festivalRules.js";
+import {
+  compareEventCodesDescending,
+  hasWorkshopOverlapViolation
+} from "../utils/eventRules.js";
+import { escapeRegex } from "../utils/search.js";
 
-const DAY = 24 * 60 * 60 * 1000;
-const PAKISTAN_OFFSET = 5 * 60 * 60 * 1000;
+const getRegistrationStats = async (eventIds) => {
+  const counts = await Registration.aggregate([
+    {
+      $match: {
+        event: { $in: eventIds },
+        status: { $in: ["confirmed", "waiting"] }
+      }
+    },
+    {
+      $group: {
+        _id: { event: "$event", status: "$status" },
+        count: { $sum: 1 }
+      }
+    }
+  ]);
+  const byEvent = new Map();
 
-const hasMinutePrecision = (date) => {
-  return date.getSeconds() === 0 && date.getMilliseconds() === 0;
-};
-
-// Get event state
-const getEventState = (event, festivalClock) => {
-  if (festivalClock < event.openingTime) return "Upcoming";
-  if (festivalClock < event.closingTime) return "Open";
-  return "Closed";
-};
-
-// Get festival boundaries
-const getFestivalBoundaries = (festival) => {
-  const pakistanDate = new Date(
-    festival.firstDate.getTime() + PAKISTAN_OFFSET
-  ).toISOString().slice(0, 10);
-
-  const start = new Date(`${pakistanDate}T00:00:00+05:00`);
-  const end = new Date(start.getTime() + 3 * DAY);
-
-  return { start, end };
-};
-
-// Validate event dates
-const validateEventDates = (openingTime, closingTime, festival) => {
-  const opening = new Date(openingTime);
-  const closing = new Date(closingTime);
-
-  if (
-    Number.isNaN(opening.getTime()) ||
-    Number.isNaN(closing.getTime())
-  ) {
-    return "Invalid event date or time.";
+  for (const item of counts) {
+    const eventId = String(item._id.event);
+    const stats = byEvent.get(eventId) || { occupancy: 0, queueSize: 0 };
+    if (item._id.status === "confirmed") stats.occupancy = item.count;
+    if (item._id.status === "waiting") stats.queueSize = item.count;
+    byEvent.set(eventId, stats);
   }
 
-  if (closing <= opening) {
-    return "Closing time must be after opening time.";
-  }
-
-  const { start, end } = getFestivalBoundaries(festival);
-
-  if (opening < start || closing >= end) {
-    return "Event must be scheduled within the three festival days.";
-  }
-
-  return null;
+  return byEvent;
 };
 
 // Check workshop overlap limit
@@ -58,7 +48,8 @@ const validateWorkshopLimit = async (
   organizerId,
   openingTime,
   closingTime,
-  excludeEventId = null
+  excludeEventId = null,
+  session = null
 ) => {
   const filter = {
     organizer: organizerId,
@@ -70,46 +61,25 @@ const validateWorkshopLimit = async (
     filter._id = { $ne: excludeEventId };
   }
 
-  const workshops = await Event.find(filter);
+  const workshopQuery = Event.find(filter);
+  if (session) workshopQuery.session(session);
+  const workshops = await workshopQuery;
 
-  const boundaries = [
-    {
-      start: new Date(openingTime),
-      end: new Date(closingTime)
-    },
+  const windows = [
+    { start: openingTime, end: closingTime },
     ...workshops.map((event) => ({
       start: event.openingTime,
       end: event.closingTime
     }))
   ];
 
-  const points = [];
-
-  boundaries.forEach((window) => {
-    points.push({ time: window.start, type: 1 });
-    points.push({ time: window.end, type: -1 });
-  });
-
-  points.sort((a, b) => {
-    if (a.time.getTime() !== b.time.getTime()) {
-      return a.time - b.time;
-    }
-
-    return a.type - b.type;
-  });
-
-  let active = 0;
-
-  for (const point of points) {
-    active += point.type;
-
-    if (active > 2) {
-      return "An organizer can have only two overlapping published workshops.";
-    }
-  }
-
-  return null;
+  return hasWorkshopOverlapViolation(windows)
+    ? "An organizer can have only two overlapping published workshops."
+    : null;
 };
+
+const eventOperationError = (status, message) =>
+  Object.assign(new Error(message), { status });
 
 // Create event
 export const createEvent = async (req, res) => {
@@ -185,7 +155,7 @@ export const createEvent = async (req, res) => {
     const dateError = validateEventDates(
       openingTime,
       closingTime,
-      festival
+      festival.firstDate
     );
 
     if (dateError) {
@@ -219,9 +189,11 @@ export const createEvent = async (req, res) => {
       event
     });
   } catch (error) {
-    res.status(400).json({
-      message: "Failed to create event.",
-      error: error.message
+    const duplicateCode = error.code === 11000;
+    res.status(duplicateCode ? 409 : 400).json({
+      message: duplicateCode
+        ? "Event code already exists."
+        : error.message || "Failed to create event."
     });
   }
 };
@@ -293,10 +265,17 @@ export const getEvents = async (req, res) => {
 
     const events = await Event.find(filter)
       .populate("organizer", "name");
+    const registrationStats = await getRegistrationStats(
+      events.map((event) => event._id)
+    );
 
     let result = events.map((event) => ({
       ...event.toObject(),
-      state: getEventState(event, festival.festivalClock)
+      state: getEventState(event, festival.festivalClock),
+      ...(registrationStats.get(String(event._id)) || {
+        occupancy: 0,
+        queueSize: 0
+      })
     }));
 
     const searchText = search.trim().toLowerCase();
@@ -326,7 +305,7 @@ export const getEvents = async (req, res) => {
         const difference =
           new Date(a.closingTime) - new Date(b.closingTime);
 
-        return difference || b.eventCode.localeCompare(a.eventCode);
+        return difference || compareEventCodesDescending(a.eventCode, b.eventCode);
       });
     } else {
       result.sort((a, b) => {
@@ -339,7 +318,7 @@ export const getEvents = async (req, res) => {
           return order === "asc" ? difference : -difference;
         }
 
-        return b.eventCode.localeCompare(a.eventCode);
+        return compareEventCodesDescending(a.eventCode, b.eventCode);
       });
     }
 
@@ -383,9 +362,17 @@ export const getEventByCode = async (req, res) => {
       });
     }
 
+    const registrationStats = await getRegistrationStats([event._id]);
+    const stats = registrationStats.get(String(event._id)) || {
+      occupancy: 0,
+      queueSize: 0
+    };
+
     res.status(200).json({
       event,
-      state: getEventState(event, festival.festivalClock)
+      state: getEventState(event, festival.festivalClock),
+      ...stats,
+      vacancies: Math.max(0, event.capacity - stats.occupancy)
     });
   } catch (error) {
     res.status(500).json({
@@ -411,7 +398,7 @@ export const getMyEvents = async (req, res) => {
     };
 
     if (req.query.search?.trim()) {
-      const search = req.query.search.trim();
+      const search = escapeRegex(req.query.search.trim());
       filter.$or = [
         { title: { $regex: search, $options: "i" } },
         { eventCode: { $regex: search, $options: "i" } }
@@ -469,133 +456,123 @@ export const getAllEventsForAdmin = async (req, res) => {
 // Update event
 export const updateEvent = async (req, res) => {
   try {
-    const event = await Event.findById(req.params.id);
-
-    if (!event) {
-      return res.status(404).json({
-        message: "Event not found."
-      });
-    }
-
-    if (event.organizer.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        message: "You can only edit your own events."
-      });
-    }
-
-    const festival = await Festival.findOne();
-
-    if (!festival || !festival.isConfigured) {
-      return res.status(400).json({
-        message: "Festival is not configured."
-      });
-    }
-
-    const allowedFields =
-      event.isPublished &&
-      festival.festivalClock >= event.openingTime
-        ? ["title", "description"]
-        : [
-            "title",
-            "description",
-            "format",
-            "capacity",
-            "fee",
-            "openingTime",
-            "closingTime"
-          ];
-
-    const updatedValues = {};
-
-    allowedFields.forEach((field) => {
-      if (req.body[field] !== undefined) {
-        updatedValues[field] = req.body[field];
+    const event = await inTransaction(async (session) => {
+      const currentEvent = await Event.findById(req.params.id).session(session);
+      if (!currentEvent) throw eventOperationError(404, "Event not found.");
+      if (
+        req.user.role !== "admin" &&
+        currentEvent.organizer.toString() !== req.user._id.toString()
+      ) {
+        throw eventOperationError(403, "You can only edit your own events.");
       }
-    });
 
-    const openingTime =
-      updatedValues.openingTime || event.openingTime;
+      const festival = await Festival.findOne().session(session);
+      if (!festival || !festival.isConfigured) {
+        throw eventOperationError(400, "Festival is not configured.");
+      }
 
-    const closingTime =
-      updatedValues.closingTime || event.closingTime;
+      const allowedFields =
+        currentEvent.isPublished &&
+        festival.festivalClock >= currentEvent.openingTime
+          ? ["title", "description"]
+          : [
+              "title",
+              "description",
+              "format",
+              "capacity",
+              "fee",
+              "openingTime",
+              "closingTime"
+            ];
+      const disallowedFields = Object.keys(req.body).filter(
+        (field) => !allowedFields.includes(field)
+      );
+      if (disallowedFields.length > 0) {
+        throw eventOperationError(
+          400,
+          disallowedFields.includes("eventCode")
+            ? "Event code cannot be changed."
+            : `These event fields cannot be changed: ${disallowedFields.join(", ")}.`
+        );
+      }
 
-    const dateError = validateEventDates(
-      openingTime,
-      closingTime,
-      festival
-    );
-
-    if (dateError) {
-      return res.status(400).json({ message: dateError });
-    }
-
-    if (
-      !hasMinutePrecision(new Date(openingTime)) ||
-      !hasMinutePrecision(new Date(closingTime))
-    ) {
-      return res.status(400).json({
-        message: "Event times must use minute precision."
+      const updatedValues = {};
+      allowedFields.forEach((field) => {
+        if (req.body[field] !== undefined) updatedValues[field] = req.body[field];
       });
-    }
 
-    if (
-      updatedValues.format &&
-      !["Workshop", "Competition"].includes(updatedValues.format)
-    ) {
-      return res.status(400).json({
-        message: "Invalid event format."
-      });
-    }
-
-    if (
-      updatedValues.capacity !== undefined &&
-      (!Number.isInteger(Number(updatedValues.capacity)) ||
-        Number(updatedValues.capacity) < 1 ||
-        Number(updatedValues.capacity) > 22)
-    ) {
-      return res.status(400).json({
-        message: "Capacity must be a whole number from 1 to 22."
-      });
-    }
-
-    if (
-      updatedValues.fee !== undefined &&
-      (!Number.isInteger(Number(updatedValues.fee)) ||
-        Number(updatedValues.fee) < 0 ||
-        Number(updatedValues.fee) > 5000)
-    ) {
-      return res.status(400).json({
-        message: "Fee must be a whole number from PKR 0 to 5000."
-      });
-    }
-
-    const candidateFormat = updatedValues.format || event.format;
-
-    if (event.isPublished && candidateFormat === "Workshop") {
-      const overlapError = await validateWorkshopLimit(
-        event.organizer,
+      const openingTime = updatedValues.openingTime || currentEvent.openingTime;
+      const closingTime = updatedValues.closingTime || currentEvent.closingTime;
+      const dateError = validateEventDates(
         openingTime,
         closingTime,
-        event._id
+        festival.firstDate
       );
+      if (dateError) throw eventOperationError(400, dateError);
 
-      if (overlapError) {
-        return res.status(400).json({ message: overlapError });
+      if (
+        !hasMinutePrecision(new Date(openingTime)) ||
+        !hasMinutePrecision(new Date(closingTime))
+      ) {
+        throw eventOperationError(400, "Event times must use minute precision.");
       }
-    }
+      if (
+        updatedValues.format &&
+        !["Workshop", "Competition"].includes(updatedValues.format)
+      ) {
+        throw eventOperationError(400, "Invalid event format.");
+      }
+      if (
+        updatedValues.capacity !== undefined &&
+        (!Number.isInteger(Number(updatedValues.capacity)) ||
+          Number(updatedValues.capacity) < 1 ||
+          Number(updatedValues.capacity) > 22)
+      ) {
+        throw eventOperationError(400, "Capacity must be a whole number from 1 to 22.");
+      }
+      if (
+        updatedValues.fee !== undefined &&
+        (!Number.isInteger(Number(updatedValues.fee)) ||
+          Number(updatedValues.fee) < 0 ||
+          Number(updatedValues.fee) > 5000)
+      ) {
+        throw eventOperationError(400, "Fee must be a whole number from PKR 0 to 5000.");
+      }
 
-    Object.assign(event, updatedValues);
+      const candidateFormat = updatedValues.format || currentEvent.format;
+      if (
+        currentEvent.isPublished &&
+        (currentEvent.format === "Workshop" || candidateFormat === "Workshop")
+      ) {
+        await User.updateOne(
+          { _id: currentEvent.organizer },
+          { $inc: { publicationRevision: 1 } },
+          { session }
+        );
+        if (candidateFormat === "Workshop") {
+          const overlapError = await validateWorkshopLimit(
+            currentEvent.organizer,
+            openingTime,
+            closingTime,
+            currentEvent._id,
+            session
+          );
+          if (overlapError) throw eventOperationError(400, overlapError);
+        }
+      }
 
-    await event.save();
+      Object.assign(currentEvent, updatedValues);
+      await currentEvent.save({ session });
+      return currentEvent;
+    });
 
     res.status(200).json({
       message: "Event updated successfully.",
       event
     });
   } catch (error) {
-    res.status(400).json({
-      message: "Failed to update event.",
-      error: error.message
+    res.status(error.status || 400).json({
+      message: error.message || "Failed to update event."
     });
   }
 };
@@ -603,89 +580,73 @@ export const updateEvent = async (req, res) => {
 // Publish event
 export const publishEvent = async (req, res) => {
   try {
-    const event = await Event.findById(req.params.id);
-
-    if (!event) {
-      return res.status(404).json({
-        message: "Event not found."
-      });
-    }
-
-    if (event.organizer.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        message: "You can only publish your own events."
-      });
-    }
-
-    const festival = await Festival.findOne();
-
-    if (!festival || !festival.isConfigured) {
-      return res.status(400).json({
-        message: "Festival is not configured."
-      });
-    }
-
-    if (event.isPublished) {
-      return res.status(400).json({
-        message: "Event is already published."
-      });
-    }
-
-    if (festival.festivalClock >= event.openingTime) {
-      return res.status(400).json({
-        message: "Event cannot be published after opening time."
-      });
-    }
-
-    const dateError = validateEventDates(
-      event.openingTime,
-      event.closingTime,
-      festival
-    );
-
-    if (dateError) {
-      return res.status(400).json({ message: dateError });
-    }
-
-    if (
-      !hasMinutePrecision(new Date(event.openingTime)) ||
-      !hasMinutePrecision(new Date(event.closingTime))
-    ) {
-      return res.status(400).json({
-        message: "Event times must use minute precision."
-      });
-    }
-
-    if (event.format === "Workshop") {
-      const overlapError = await validateWorkshopLimit(
-        event.organizer,
-        event.openingTime,
-        event.closingTime
-      );
-
-      if (overlapError) {
-        return res.status(400).json({
-          message: overlapError
-        });
+    const event = await inTransaction(async (session) => {
+      const currentEvent = await Event.findById(req.params.id).session(session);
+      if (!currentEvent) throw eventOperationError(404, "Event not found.");
+      if (
+        req.user.role !== "admin" &&
+        currentEvent.organizer.toString() !== req.user._id.toString()
+      ) {
+        throw eventOperationError(403, "You can only publish your own events.");
       }
-    }
 
-    event.isPublished = true;
-    await event.save();
+      const festival = await Festival.findOne().session(session);
+      if (!festival || !festival.isConfigured) {
+        throw eventOperationError(400, "Festival is not configured.");
+      }
+      if (currentEvent.isPublished) {
+        throw eventOperationError(400, "Event is already published.");
+      }
+      if (festival.festivalClock >= currentEvent.openingTime) {
+        throw eventOperationError(400, "Event cannot be published after opening time.");
+      }
 
-    if (!festival.datesLocked) {
-      festival.datesLocked = true;
-      await festival.save();
-    }
+      const dateError = validateEventDates(
+        currentEvent.openingTime,
+        currentEvent.closingTime,
+        festival.firstDate
+      );
+      if (dateError) throw eventOperationError(400, dateError);
+      if (
+        !hasMinutePrecision(new Date(currentEvent.openingTime)) ||
+        !hasMinutePrecision(new Date(currentEvent.closingTime))
+      ) {
+        throw eventOperationError(400, "Event times must use minute precision.");
+      }
+
+      if (currentEvent.format === "Workshop") {
+        await User.updateOne(
+          { _id: currentEvent.organizer },
+          { $inc: { publicationRevision: 1 } },
+          { session }
+        );
+        const overlapError = await validateWorkshopLimit(
+          currentEvent.organizer,
+          currentEvent.openingTime,
+          currentEvent.closingTime,
+          null,
+          session
+        );
+        if (overlapError) throw eventOperationError(400, overlapError);
+      }
+
+      currentEvent.isPublished = true;
+      await currentEvent.save({ session });
+
+      if (!festival.datesLocked) {
+        festival.datesLocked = true;
+        await festival.save({ session });
+      }
+      return currentEvent;
+    });
 
     res.status(200).json({
       message: "Event published successfully.",
       event
     });
   } catch (error) {
-    res.status(400).json({
-      message: "Failed to publish event.",
-      error: error.message
+    res.status(error.status || 400).json({
+      message: error.message || "Failed to publish event."
     });
   }
 };
@@ -693,51 +654,46 @@ export const publishEvent = async (req, res) => {
 // Unpublish event
 export const unpublishEvent = async (req, res) => {
   try {
-    const event = await Event.findById(req.params.id);
+    const event = await inTransaction(async (session) => {
+      const currentEvent = await Event.findById(req.params.id).session(session);
+      if (!currentEvent) throw eventOperationError(404, "Event not found.");
+      if (
+        req.user.role !== "admin" &&
+        currentEvent.organizer.toString() !== req.user._id.toString()
+      ) {
+        throw eventOperationError(403, "You can only unpublish your own events.");
+      }
 
-    if (!event) {
-      return res.status(404).json({
-        message: "Event not found."
-      });
-    }
+      const festival = await Festival.findOne().session(session);
+      if (!festival || !festival.isConfigured) {
+        throw eventOperationError(400, "Festival is not configured.");
+      }
+      if (!currentEvent.isPublished) {
+        throw eventOperationError(400, "Event is already unpublished.");
+      }
+      if (festival.festivalClock >= currentEvent.openingTime) {
+        throw eventOperationError(400, "Event cannot be unpublished after opening time.");
+      }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
-      return res.status(403).json({
-        message: "You can only unpublish your own events."
-      });
-    }
-
-    const festival = await Festival.findOne();
-
-    if (!festival || !festival.isConfigured) {
-      return res.status(400).json({
-        message: "Festival is not configured."
-      });
-    }
-
-    if (!event.isPublished) {
-      return res.status(400).json({
-        message: "Event is already unpublished."
-      });
-    }
-
-    if (festival.festivalClock >= event.openingTime) {
-      return res.status(400).json({
-        message: "Event cannot be unpublished after opening time."
-      });
-    }
-
-    event.isPublished = false;
-    await event.save();
+      if (currentEvent.format === "Workshop") {
+        await User.updateOne(
+          { _id: currentEvent.organizer },
+          { $inc: { publicationRevision: 1 } },
+          { session }
+        );
+      }
+      currentEvent.isPublished = false;
+      await currentEvent.save({ session });
+      return currentEvent;
+    });
 
     res.status(200).json({
       message: "Event unpublished successfully.",
       event
     });
   } catch (error) {
-    res.status(400).json({
-      message: "Failed to unpublish event.",
-      error: error.message
+    res.status(error.status || 400).json({
+      message: error.message || "Failed to unpublish event."
     });
   }
 };

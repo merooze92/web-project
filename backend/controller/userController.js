@@ -1,5 +1,7 @@
 
 import User from "../models/users.js";
+import { escapeRegex } from "../utils/search.js";
+import { isValidEmail } from "../utils/validation.js";
 
 // Get Logged-in User Profile
 export const getMyProfile = async (req, res) => {
@@ -25,12 +27,21 @@ export const getMyProfile = async (req, res) => {
 // Update Participant Profile
 export const updateMyProfile = async (req, res) => {
   try {
+    const disallowedFields = Object.keys(req.body).filter(
+      (field) => !["name", "university"].includes(field)
+    );
+    if (disallowedFields.length > 0) {
+      return res.status(400).json({
+        message: `Only name and university may be updated. Remove: ${disallowedFields.join(", ")}.`
+      });
+    }
+
     const { name, university } = req.body;
 
     const updates = {};
 
     if (name !== undefined) {
-      if (!name.trim()) {
+      if (typeof name !== "string" || !name.trim()) {
         return res.status(400).json({
           message: "Name cannot be empty."
         });
@@ -39,7 +50,7 @@ export const updateMyProfile = async (req, res) => {
     }
 
     if (university !== undefined) {
-      if (!university.trim()) {
+      if (typeof university !== "string" || !university.trim()) {
         return res.status(400).json({
           message: "University cannot be empty."
         });
@@ -71,9 +82,16 @@ export const createUser = async (req, res) => {
   try {
     const { name, email, password, role } = req.body;
 
-    if (!name?.trim() || !email?.trim() || !password || !role) {
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      !isValidEmail(email) ||
+      typeof password !== "string" ||
+      password.length < 6 ||
+      !role
+    ) {
       return res.status(400).json({
-        message: "All fields are required."
+        message: "Provide a valid name, email, password (at least 6 characters) and role."
       });
     }
 
@@ -138,9 +156,10 @@ export const getAllUsers = async (req, res) => {
     }
 
     if (search?.trim()) {
+      const literalSearch = escapeRegex(search.trim());
       filter.$or = [
-        { name: { $regex: search.trim(), $options: "i" } },
-        { email: { $regex: search.trim(), $options: "i" } }
+        { name: { $regex: literalSearch, $options: "i" } },
+        { email: { $regex: literalSearch, $options: "i" } }
       ];
     }
 

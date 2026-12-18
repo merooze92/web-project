@@ -7,7 +7,10 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "test": "node --test",
+    "seed": "node scripts/seed.js",
+    "migrate:task2": "node scripts/migrateTask2Schema.js"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
